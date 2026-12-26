@@ -1,0 +1,22 @@
+VOCAL STUDIO AUTOPITCH — HƯỚNG DẪN
+
+1. Windows 10/11, cài Python 3.10 hoặc 3.11, tích Add Python to PATH.
+2. Giải nén ZIP.
+3. Nhấp đúp CHAY_APP.bat. Lần đầu cần Internet để cài thư viện.
+4. Trình duyệt mở giao diện local.
+5. Tải vocal khô, chọn quãng giọng, tông và thang âm.
+6. Chọn mức tự chỉnh và xem bảng các nốt dự kiến.
+7. Bấm nút TỰ ĐỘNG CHỈNH. Nghe thử và tải WAV 24-bit.
+
+CÁCH HOẠT ĐỘNG
+- pYIN ước lượng cao độ cơ bản theo frame.
+- Phần mềm gom các frame thành đoạn nốt.
+- Mỗi đoạn được đưa về nốt gần nhất trong thang âm đã chọn, theo mức Strength.
+- Pitch shift từng đoạn bằng librosa; độ dài tổng của file được giữ nguyên.
+
+GIỚI HẠN
+- Đây là bản AutoPitch thử nghiệm, không phải Melodyne/Auto-Tune thương mại.
+- Không có nhận diện ngữ điệu hoàn hảo; nốt luyến, vibrato, breath, phụ âm và vocal có nhạc nền có thể gây sai.
+- Pitch-shift theo đoạn có thể tạo artefact ở biên nốt. Hãy nghe kỹ và thử mức chỉnh thấp hơn nếu giọng bị robot.
+- Tông/thang âm phải được chọn đúng. Sai key sẽ làm nốt bị chỉnh sai.
+- Chỉ xử lý bản thu bạn sở hữu hoặc được cấp phép.
