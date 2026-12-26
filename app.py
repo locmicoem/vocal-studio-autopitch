@@ -1,154 +1,204 @@
+import io
+import numpy as np
 import streamlit as st
-import numpy as np, pandas as pd, librosa, soundfile as sf, io
-from scipy.ndimage import median_filter
+import librosa
+import soundfile as sf
+from scipy.signal import butter, sosfiltfilt
 
-st.set_page_config(page_title="Vocal Studio AutoPitch",page_icon="🎙️",layout="wide")
-st.markdown("""<style>
-.stApp{background:#091017;color:#edf7f7}
-section[data-testid="stSidebar"]{background:#101c25}
-div[data-testid="stMetric"]{background:#10232b;padding:12px;border-radius:12px;border:1px solid #24424d}
-</style>""",unsafe_allow_html=True)
-st.title("🎙️ VOCAL STUDIO — AUTO PITCH")
-st.caption("Tự dò nốt · tự chỉnh từng nốt trong câu · giữ thời lượng tổng")
-st.info("Chỉ xử lý vocal bạn sở hữu hoặc được cấp phép. Chỉnh cao độ không thay đổi quyền bản quyền.")
+st.set_page_config(page_title="Vocal Studio Remix", page_icon="🎚️", layout="wide")
 
-SCALES={
-"Major (trưởng)":[0,2,4,5,7,9,11],
-"Natural Minor (thứ tự nhiên)":[0,2,3,5,7,8,10],
-"Harmonic Minor (thứ hòa âm)":[0,2,3,5,7,8,11],
-"Pentatonic Major":[0,2,4,7,9],
-"Pentatonic Minor":[0,3,5,7,10],
-"Chromatic (không khóa tông)":list(range(12))}
-NOTES=["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"]
-def midi_name(m):
-    m=int(round(float(m))); return f"{NOTES[m%12]}{m//12-1}"
-def scale_targets(midi,root,scale):
-    allowed={(root+x)%12 for x in SCALES[scale]}
-    candidates=[m for m in range(int(round(midi))-12,int(round(midi))+13) if m%12 in allowed]
-    return min(candidates,key=lambda x:abs(x-midi))
-def read_audio(raw):
-    y,sr=sf.read(io.BytesIO(raw),dtype="float32",always_2d=False)
-    if y.ndim==2:y=np.mean(y,axis=1)
-    target=22050
-    if sr!=target:y=librosa.resample(y,orig_sr=sr,target_sr=target)
-    return y.astype(np.float32),target
-def analyze(y,sr,fmin,fmax,hop=256):
-    f0,voiced,prob=librosa.pyin(y,fmin=fmin,fmax=fmax,sr=sr,frame_length=2048,hop_length=hop,fill_na=np.nan)
-    times=librosa.times_like(f0,sr=sr,hop_length=hop)
-    midi=librosa.hz_to_midi(f0)
-    valid=np.isfinite(midi)&(prob>=0.45)
-    q=np.full(len(midi),-999,dtype=int)
-    q[valid]=np.rint(midi[valid]).astype(int)
-    # Smooth only valid runs; don't bridge silence.
-    for i in range(1,len(q)-1):
-        if q[i-1]==q[i+1] and q[i]!=q[i-1] and q[i]!=-999:q[i]=q[i-1]
-    rows=[];i=0
-    while i<len(q):
-        if q[i]==-999:i+=1;continue
-        start=i;note=q[i];j=i+1
-        while j<len(q) and q[j]==note:j+=1
-        t0=max(0,times[start]-0.025)
-        t1=min(len(y)/sr,times[j-1]+hop/sr)
-        if t1-t0>=0.075:
-            vv=midi[start:j];vv=vv[np.isfinite(vv)]
-            measured=float(np.median(vv)) if len(vv) else float(note)
-            conf=float(np.nanmedian(prob[start:j]))
-            rows.append({"Câu/nốt":len(rows)+1,"Bắt đầu":round(t0,3),"Kết thúc":round(t1,3),
-                         "Nốt dò":midi_name(note),"MIDI gốc":int(note),"MIDI đo":round(measured,2),
-                         "Độ tin cậy":round(conf,2)})
-        i=j
-    return pd.DataFrame(rows),times,f0,prob
-def pitch_segment(y,sr,start,end,steps):
-    a=max(0,int(start*sr));b=min(len(y),int(end*sr))
-    if b-a<int(.09*sr) or abs(steps)<0.03:return
-    margin=int(.06*sr);x0=max(0,a-margin);x1=min(len(y),b+margin)
-    segment=y[x0:x1]
-    shifted=librosa.effects.pitch_shift(segment,sr=sr,n_steps=float(steps),bins_per_octave=12,res_type="soxr_hq")
-    left=a-x0;shifted=shifted[left:left+(b-a)]
-    n=min(len(shifted),b-a)
-    fade=min(int(.02*sr),n//4)
-    if fade>1:
-        ramp=np.linspace(0,1,fade,dtype=np.float32)
-        shifted[:fade]=y[a:a+fade]*(1-ramp)+shifted[:fade]*ramp
-        shifted[-fade:]=shifted[-fade:]*(1-ramp)+y[b-fade:b]*ramp
-    y[a:a+n]=shifted[:n]
-def plot_wave(y,sr,df):
-    import plotly.graph_objects as go
-    step=max(1,len(y)//10000);t=np.arange(0,len(y),step)/sr
-    fig=go.Figure(go.Scatter(x=t,y=y[::step],mode="lines",line=dict(color="#38ead2",width=1)))
-    for _,r in df.iterrows():
-        fig.add_vrect(x0=r["Bắt đầu"],x1=r["Kết thúc"],fillcolor="#a4ff5e",opacity=.12,line_width=0)
-    fig.update_layout(height=230,margin=dict(l=8,r=8,t=10,b=20),paper_bgcolor="#0b151d",plot_bgcolor="#0b151d",
-                      font_color="#eaf5f5",xaxis_title="Thời gian (giây)",yaxis=dict(visible=False),showlegend=False)
-    return fig
+st.markdown("""
+<style>
+.block-container {padding-top: 1.5rem; max-width: 1250px;}
+.main {background: #0b1020;}
+h1,h2,h3 {letter-spacing: -.02em;}
+[data-testid="stMetric"] {background: #151d32; padding: 14px; border-radius: 12px;}
+.stAudio {width: 100%;}
+</style>
+""", unsafe_allow_html=True)
+
+st.title("🎚️ Vocal Studio Remix")
+st.caption("Phòng thu mini trên trình duyệt · chỉnh vocal · phối beat · xuất WAV")
 
 with st.sidebar:
-    st.header("Thiết lập giọng")
-    voice=st.selectbox("Quãng giọng",["Nam trầm","Nam trung / cao","Nữ trung","Nữ cao","Tùy chỉnh"],index=1)
-    ranges={"Nam trầm":(65,350),"Nam trung / cao":(80,500),"Nữ trung":(130,750),"Nữ cao":(180,1000)}
-    if voice=="Tùy chỉnh":
-        fmin=st.number_input("F0 thấp nhất",40,500,80);fmax=st.number_input("F0 cao nhất",100,1500,800)
-    else:fmin,fmax=ranges[voice]
-    st.caption("Quãng giọng đúng giúp hạn chế dò nhầm quãng tám.")
+    st.header("📁 Nạp âm thanh")
+    vocal_file = st.file_uploader("Vocal (WAV / MP3 / FLAC)", type=["wav","mp3","flac","ogg"], key="vocal")
+    beat_file = st.file_uploader("Beat / nhạc nền (không bắt buộc)", type=["wav","mp3","flac","ogg"], key="beat")
+    sr_out = st.selectbox("Tần số xuất", [44100, 48000], index=0)
+    st.divider()
+    st.caption("Chỉ tải lên và sử dụng nội dung bạn sở hữu hoặc đã được cấp phép.")
 
-up=st.file_uploader("① Tải vocal khô (WAV khuyến nghị)",type=["wav","flac","ogg","mp3"])
-if up:
-    try:
-        y,sr=read_audio(up.getvalue())
-        st.success(f"Đã nạp {up.name} · {len(y)/sr:.1f} giây")
-        with st.spinner("Đang nhận diện cao độ và phân đoạn nốt…"):
-            df,times,f0,prob=analyze(y,sr,fmin,fmax)
-        if df.empty:
-            st.error("Không tìm thấy nốt ổn định. Hãy thử vocal khô, ít nhạc nền hoặc đổi quãng giọng.")
-        else:
-            st.subheader("② Chọn tông và mức tự chỉnh")
-            c1,c2,c3=st.columns(3)
-            with c1:rootnote=st.selectbox("Tông gốc",NOTES,index=0)
-            with c2:scale=st.selectbox("Thang âm",list(SCALES.keys()),index=0)
-            with c3:strength=st.slider("Mức tự chỉnh",0,100,75,help="0% giữ nguyên; 100% đưa nốt về nốt gần nhất trong thang âm.")
-            c4,c5=st.columns(2)
-            with c4: tolerance=st.slider("Chỉ sửa nốt lệch hơn (cent)",0,100,18)
-            with c5: keep_low=st.slider("Bỏ qua nốt tin cậy thấp hơn",0.0,1.0,0.50,0.05)
-            root_idx=NOTES.index(rootnote)
-            targets=[]
-            for _,r in df.iterrows():
-                measured=float(r["MIDI đo"])
-                target=scale_targets(measured,root_idx,scale)
-                cents=(target-measured)*100
-                if abs(cents)<tolerance or float(r["Độ tin cậy"])<keep_low: target_m=measured
-                else: target_m=measured+(target-measured)*strength/100
-                targets.append((target,target_m,cents))
-            preview=df.copy()
-            preview["Nốt đích"]=[midi_name(x[0]) for x in targets]
-            preview["Chỉnh (cent)"]=[round((x[1]-float(r["MIDI đo"]))*100) for x,(_,r) in zip(targets,df.iterrows())]
-            st.subheader("③ Xem trước từng nốt sẽ được chỉnh")
-            st.plotly_chart(plot_wave(y,sr,df),use_container_width=True)
-            st.dataframe(preview[["Câu/nốt","Bắt đầu","Kết thúc","Nốt dò","Nốt đích","Chỉnh (cent)","Độ tin cậy"]],use_container_width=True,hide_index=True)
-            st.caption("Bảng cho biết thuật toán định chỉnh từng đoạn nốt. Bạn có thể đổi tông, thang âm hoặc mức chỉnh trước khi render.")
-            st.subheader("④ Tự động chỉnh vocal")
-            if st.button("✨ TỰ ĐỘNG CHỈNH CAO ĐỘ TỪNG NỐT / TỪNG CÂU",type="primary",use_container_width=True):
-                out=y.copy()
-                with st.spinner("Đang chỉnh pitch từng nốt, giữ nguyên độ dài tổng…"):
-                    for (_,r),(_,target_m,_) in zip(df.iterrows(),targets):
-                        steps=(target_m-float(r["MIDI đo"]))
-                        pitch_segment(out,sr,float(r["Bắt đầu"]),float(r["Kết thúc"]),steps)
-                buf=io.BytesIO();sf.write(buf,out,sr,format="WAV",subtype="PCM_24")
-                st.session_state["auto_pitch"]=buf.getvalue()
-                st.session_state["auto_pitch_name"]=up.name.rsplit(".",1)[0]+"_AutoPitch.wav"
-                st.success("Đã hoàn thành tự chỉnh cao độ.")
-            if "auto_pitch" in st.session_state:
-                st.audio(st.session_state["auto_pitch"],format="audio/wav")
-                st.download_button("⬇ Tải Vocal AutoPitch WAV 24-bit",st.session_state["auto_pitch"],
-                    file_name=st.session_state["auto_pitch_name"],mime="audio/wav",use_container_width=True)
-            st.divider()
-            st.warning("Đây là AutoPitch tự động theo từng đoạn nốt, không phải Melodyne/Auto-Tune chuyên nghiệp. Dò nốt có thể nhầm khi giọng luyến, rung mạnh, phụ âm, bè chồng hoặc vocal có nhạc nền. Hãy nghe kiểm tra trước khi ghép beat.")
-    except Exception as e:st.error(f"Lỗi đọc/xử lý file: {e}")
-else:
+def load_audio(file, target_sr=44100):
+    y, sr = librosa.load(file, sr=target_sr, mono=False)
+    if y.ndim == 1:
+        y = np.vstack([y, y])
+    elif y.shape[0] > 2:
+        y = y[:2]
+    return y.astype(np.float32), target_sr
+
+def normalize_peak(y, peak=0.95):
+    m = float(np.max(np.abs(y))) if y.size else 0
+    return y if m < 1e-9 else y * (peak / m)
+
+def apply_eq(y, sr, low_cut, high_cut, presence):
+    out = y.copy()
+    if low_cut > 20:
+        sos = butter(2, low_cut, btype="highpass", fs=sr, output="sos")
+        out = sosfiltfilt(sos, out, axis=-1)
+    if high_cut < sr/2 - 100:
+        sos = butter(2, high_cut, btype="lowpass", fs=sr, output="sos")
+        out = sosfiltfilt(sos, out, axis=-1)
+    # Presence shelf-like band boost
+    if presence != 0:
+        sos = butter(2, [2500, min(7000, sr/2-100)], btype="bandpass", fs=sr, output="sos")
+        band = sosfiltfilt(sos, out, axis=-1)
+        out = out + band * (presence / 100.0) * 1.2
+    return out
+
+def compressor(y, threshold_db=-18, ratio=3.0, makeup_db=0):
+    eps = 1e-8
+    env = np.maximum(np.abs(y[0]), np.abs(y[1]))
+    env_db = 20*np.log10(env + eps)
+    over = np.maximum(env_db - threshold_db, 0)
+    gain_db = -over * (1 - 1/ratio) + makeup_db
+    gain = 10**(gain_db/20)
+    return y * gain[np.newaxis, :]
+
+def simple_reverb(y, amount, delay_ms, sr):
+    if amount <= 0:
+        return y
+    d = max(1, int(sr * delay_ms / 1000))
+    wet = np.zeros_like(y)
+    for k, decay in enumerate([0.55, 0.34, 0.22, 0.13], start=1):
+        shift = d*k
+        if shift < y.shape[1]:
+            wet[:, shift:] += y[:, :-shift] * decay
+    return y*(1-amount) + wet*amount
+
+def simple_delay(y, amount, delay_ms, feedback, sr):
+    if amount <= 0:
+        return y
+    d = max(1, int(sr*delay_ms/1000))
+    out = y.copy()
+    for k in range(1, 5):
+        shift = d*k
+        if shift < y.shape[1]:
+            out[:, shift:] += y[:, :-shift] * (amount * (feedback ** (k-1)))
+    return out
+
+def fit_length(y, n):
+    if y.shape[1] >= n:
+        return y[:, :n]
+    return np.pad(y, ((0,0),(0,n-y.shape[1])))
+
+if vocal_file is None:
+    st.info("👈 Tải vocal ở thanh bên trái để bắt đầu.")
     st.markdown("""
-### Cách dùng
-1. Nạp vocal khô.
-2. Chọn quãng giọng, tông và thang âm.
-3. Chọn mức tự chỉnh.
-4. Xem bảng nốt dự kiến.
-5. Bấm nút tự động chỉnh và tải WAV 24-bit.
-""")
+    ### Quy trình
+    1. Tải vocal và beat.
+    2. Chỉnh cao độ, EQ, compressor và hiệu ứng.
+    3. Nghe thử vocal hoặc bản mix.
+    4. Xuất WAV để tiếp tục hoàn thiện trong DAW.
+    """)
+    st.stop()
+
+try:
+    vocal, sr = load_audio(vocal_file)
+except Exception as e:
+    st.error(f"Không đọc được vocal: {e}")
+    st.stop()
+
+st.subheader("1. Vocal")
+c1,c2,c3 = st.columns(3)
+c1.metric("Thời lượng", f"{vocal.shape[1]/sr:.1f} giây")
+c2.metric("Sample rate", f"{sr:,} Hz")
+c3.metric("Kênh", "Stereo")
+
+with st.expander("Nghe vocal gốc", expanded=False):
+    st.audio(vocal_file)
+
+st.subheader("2. Chỉnh sửa và hiệu ứng")
+a,b,c = st.columns(3)
+with a:
+    pitch = st.slider("Pitch (semitone)", -6.0, 6.0, 0.0, 0.5)
+    tempo = st.slider("Tốc độ (%)", 75, 125, 100, 1)
+    vocal_gain = st.slider("Âm lượng vocal (dB)", -18.0, 6.0, 0.0, 0.5)
+with b:
+    low_cut = st.slider("Cắt trầm (Hz)", 20, 250, 80, 5)
+    presence = st.slider("Độ rõ / presence", -50, 50, 10, 1)
+    high_cut = st.slider("Cắt cao (Hz)", 6000, 20000, 18000, 250)
+with c:
+    threshold = st.slider("Compressor threshold (dB)", -36, -6, -18, 1)
+    ratio = st.slider("Compressor ratio", 1.0, 8.0, 3.0, 0.5)
+    reverb = st.slider("Reverb", 0.0, 0.6, 0.12, 0.01)
+    delay = st.slider("Delay", 0.0, 0.6, 0.0, 0.01)
+
+with st.expander("Thiết lập delay và cân bằng"):
+    d1,d2,d3 = st.columns(3)
+    delay_ms = d1.slider("Thời gian delay (ms)", 80, 700, 260, 10)
+    feedback = d2.slider("Feedback", 0.1, 0.8, 0.35, 0.05)
+    pan = d3.slider("Pan vocal", -1.0, 1.0, 0.0, 0.05)
+
+if st.button("⚡ Xử lý vocal", type="primary", use_container_width=True):
+    with st.spinner("Đang xử lý vocal..."):
+        y = vocal.copy()
+        if tempo != 100:
+            rate = tempo/100.0
+            stretched = [librosa.effects.time_stretch(ch, rate=rate) for ch in y]
+            y = np.vstack(stretched)
+        if pitch != 0:
+            shifted = [librosa.effects.pitch_shift(ch, sr=sr, n_steps=pitch) for ch in y]
+            y = np.vstack(shifted)
+        y = apply_eq(y, sr, low_cut, high_cut, presence)
+        y = compressor(y, threshold, ratio, 0)
+        y = simple_reverb(y, reverb, 45, sr)
+        y = simple_delay(y, delay, delay_ms, feedback, sr)
+        y *= 10**(vocal_gain/20)
+        # constant-power pan
+        angle = (pan + 1) * np.pi/4
+        y[0] *= np.cos(angle)*np.sqrt(2)
+        y[1] *= np.sin(angle)*np.sqrt(2)
+        st.session_state["processed_vocal"] = normalize_peak(y)
+        st.success("Đã xử lý vocal. Nghe thử bên dưới.")
+
+processed = st.session_state.get("processed_vocal")
+if processed is not None:
+    buf = io.BytesIO()
+    sf.write(buf, processed.T, sr_out, format="WAV", subtype="PCM_24")
+    st.audio(buf.getvalue(), format="audio/wav")
+    st.download_button("⬇️ Tải vocal đã xử lý (WAV 24-bit)", buf.getvalue(),
+                       file_name="vocal_processed_24bit.wav", mime="audio/wav",
+                       use_container_width=True)
+
+st.subheader("3. Mix với beat")
+if beat_file is None:
+    st.caption("Chưa có beat. Tải beat ở thanh bên trái để mở phần mix.")
+else:
+    try:
+        beat, _ = load_audio(beat_file)
+        m1,m2,m3 = st.columns(3)
+        beat_gain = m1.slider("Âm lượng beat (dB)", -24.0, 6.0, -6.0, 0.5)
+        vocal_mix_gain = m2.slider("Âm lượng vocal trong mix (dB)", -18.0, 6.0, -2.0, 0.5)
+        align = m3.selectbox("Căn thời lượng", ["Theo beat", "Theo vocal"])
+        if st.button("🎛️ Tạo bản mix", use_container_width=True):
+            v = processed if processed is not None else vocal
+            n = max(v.shape[1], beat.shape[1]) if align == "Theo vocal" else beat.shape[1]
+            v = fit_length(v, n)
+            bt = fit_length(beat, n)
+            mix = v*10**(vocal_mix_gain/20) + bt*10**(beat_gain/20)
+            mix = normalize_peak(mix, 0.95)
+            st.session_state["mix"] = mix
+            st.success("Đã tạo bản mix.")
+        mix = st.session_state.get("mix")
+        if mix is not None:
+            out = io.BytesIO()
+            sf.write(out, mix.T, sr_out, format="WAV", subtype="PCM_24")
+            st.audio(out.getvalue(), format="audio/wav")
+            st.download_button("⬇️ Tải bản mix WAV 24-bit", out.getvalue(),
+                               file_name="remix_mix_24bit.wav", mime="audio/wav",
+                               use_container_width=True)
+    except Exception as e:
+        st.error(f"Không đọc được beat: {e}")
+
+st.divider()
+st.caption("Lưu ý: Pitch và tempo là công cụ sáng tạo âm thanh, không thay đổi quyền sở hữu hay giấy phép của bản thu. App không kiểm tra hoặc né hệ thống bản quyền.")
